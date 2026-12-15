@@ -10,6 +10,9 @@ import type {
   OrderStatus,
   Product,
   ProductReview,
+  ReturnReason,
+  ReturnRecord,
+  ReturnStatus,
   SavedAddress,
   SupportTicket,
   TicketCategory,
@@ -25,6 +28,8 @@ import {
   calculateReviewSummary,
   isValidEmail,
   isValidOrderStatus,
+  isValidReturnReason,
+  isValidReturnStatus,
   isValidTicketCategory,
   isValidTicketPriority,
   isValidTicketStatus,
@@ -37,7 +42,6 @@ import {
   getSessionExpiryIso,
   hashPassword,
   hashSessionToken,
-  timingSafeStringEquals,
   verifyPassword,
 } from './security.ts';
 
@@ -115,9 +119,19 @@ export interface BgsDatabase {
     input: { subject: string; category?: TicketCategory; priority?: TicketPriority; message: string },
   ): SupportTicket;
   addCustomerTicketMessage(userId: number, ticketId: number, body: string): SupportTicket | null;
+  listCustomerReturns(userId: number): ReturnRecord[];
+  createReturnRequest(
+    userId: number,
+    input: { orderId: number; reason: ReturnReason; details?: string },
+  ): ReturnRecord;
   getAdminOverview(): AdminOverview;
   listAllOrders(): OrderRecord[];
   updateOrderStatus(orderId: number, status: OrderStatus): OrderRecord | null;
+  listAllReturns(): ReturnRecord[];
+  updateReturnStatus(
+    returnId: number,
+    input: { status: ReturnStatus; adminNote?: string },
+  ): ReturnRecord | null;
   listAllCustomers(): AdminCustomerRow[];
   listAllTickets(): SupportTicket[];
   replyToTicket(
@@ -226,6 +240,27 @@ function mapMessageRow(row: Record<string, unknown>): TicketMessage {
     senderName: String(row.sender_name),
     body: String(row.body),
     createdAt: String(row.created_at),
+  };
+}
+
+function mapReturnRow(row: Record<string, unknown>): ReturnRecord {
+  return {
+    id: Number(row.id),
+    returnCode: String(row.return_code),
+    orderId: Number(row.order_id),
+    orderCode: String(row.order_code),
+    userId: Number(row.user_id),
+    customerName: row.customer_name ? String(row.customer_name) : undefined,
+    customerEmail: row.customer_email ? String(row.customer_email) : undefined,
+    productName: String(row.product_name),
+    quantity: Number(row.quantity),
+    refundAmountInr: Number(row.refund_amount_inr),
+    reason: String(row.reason) as ReturnReason,
+    details: String(row.details ?? ''),
+    status: String(row.status) as ReturnStatus,
+    adminNote: String(row.admin_note ?? ''),
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at),
   };
 }
 
@@ -344,6 +379,25 @@ export function createDatabase(dbPath: string = path.resolve(process.cwd(), 'dat
       created_at TEXT NOT NULL,
       FOREIGN KEY (ticket_id) REFERENCES tickets(id) ON DELETE CASCADE
     );
+
+    CREATE TABLE IF NOT EXISTS returns (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      return_code TEXT NOT NULL UNIQUE,
+      order_id INTEGER NOT NULL UNIQUE,
+      order_code TEXT NOT NULL,
+      user_id INTEGER NOT NULL,
+      product_name TEXT NOT NULL,
+      quantity INTEGER NOT NULL,
+      refund_amount_inr INTEGER NOT NULL,
+      reason TEXT NOT NULL,
+      details TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'Requested' CHECK(status IN ('Requested', 'Approved', 'Picked Up', 'Refunded', 'Rejected')),
+      admin_note TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      FOREIGN KEY (order_id) REFERENCES orders(id) ON DELETE CASCADE,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
   `);
 
   const nowIso = new Date().toISOString();
@@ -415,7 +469,7 @@ export function createDatabase(dbPath: string = path.resolve(process.cwd(), 'dat
       ) VALUES (?, ?, 1, 'BGS Chocomade Musk', ?, 499, ?, ?, 'Unpaid (Pay on Delivery)', ?, ?, ?, ?, ?, ?)
     `);
 
-    insertOrder.run(
+    const o1 = insertOrder.run(
       'BGS-1001',
       Number(r1.lastInsertRowid),
       2,
@@ -554,6 +608,14 @@ export function createDatabase(dbPath: string = path.resolve(process.cwd(), 'dat
       'Hi, I ordered 3 bottles on #BGS-1004 for anniversary gifts. Can each bottle come in an individual gift box with blank cards?',
       daysAgoIso(0, 3),
     );
+
+    // Seed showcase return request on a delivered order
+    db.prepare(`
+      INSERT INTO returns (
+        return_code, order_id, order_code, user_id, product_name, quantity, refund_amount_inr,
+        reason, details, status, admin_note, created_at, updated_at
+      ) VALUES ('RET-101', ?, 'BGS-1001', ?, 'BGS Chocomade Musk', 2, 998, 'Packaging damaged in transit', 'One outer gift box arrived dented at the corner. Would appreciate a return pickup or replacement.', 'Requested', '', ?, ?)
+    `).run(Number(o1.lastInsertRowid), Number(r1.lastInsertRowid), daysAgoIso(1, 4), daysAgoIso(1, 4));
   }
 
   function hydrateTickets(rows: Record<string, unknown>[]): SupportTicket[] {
@@ -594,12 +656,6 @@ export function createDatabase(dbPath: string = path.resolve(process.cwd(), 'dat
       createdAt,
     );
     return token;
-  }
-
-  function getEnvConfig(env: AppEnv = process.env): { adminEmail: string; adminPassword: string } {
-    const adminEmail = normalizeEmail(env.BGS_ADMIN_EMAIL || DEFAULT_ADMIN_EMAIL);
-    const adminPassword = (env.BGS_ADMIN_PASSWORD || '').trim();
-    return { adminEmail, adminPassword };
   }
 
   function hasAdminRow(): boolean {
@@ -709,19 +765,19 @@ export function createDatabase(dbPath: string = path.resolve(process.cwd(), 'dat
       return Number(res.changes) > 0;
     },
 
-    getAdminAuthStatus(env: AppEnv = process.env): AdminAuthStatus {
-      const { adminEmail, adminPassword } = getEnvConfig(env);
-      const envConfigured = adminPassword.length > 0;
+    getAdminAuthStatus(_env: AppEnv = process.env): AdminAuthStatus {
+      const adminRow = db
+        .prepare("SELECT email FROM users WHERE role = 'admin' LIMIT 1")
+        .get() as { email: string } | undefined;
       return {
-        hasAdmin: envConfigured || hasAdminRow(),
-        envConfigured,
-        defaultAdminEmail: adminEmail,
+        hasAdmin: Boolean(adminRow),
+        envConfigured: false,
+        defaultAdminEmail: adminRow ? String(adminRow.email) : DEFAULT_ADMIN_EMAIL,
       };
     },
 
-    claimFirstRunAdmin(input, env: AppEnv = process.env) {
-      const { adminPassword } = getEnvConfig(env);
-      if (adminPassword.length > 0 || hasAdminRow()) {
+    claimFirstRunAdmin(input, _env: AppEnv = process.env) {
+      if (hasAdminRow()) {
         throw new DomainError(409, 'Admin account is already configured. Please sign in instead.');
       }
       const name = (input.name || 'Store Administrator').trim();
@@ -813,34 +869,9 @@ export function createDatabase(dbPath: string = path.resolve(process.cwd(), 'dat
       return { user, token };
     },
 
-    loginAdmin(input, env: AppEnv = process.env) {
+    loginAdmin(input, _env: AppEnv = process.env) {
       const email = normalizeEmail(input.email);
       if (!email || !input.password) return null;
-      const { adminEmail, adminPassword } = getEnvConfig(env);
-
-      if (adminPassword.length > 0) {
-        const emailMatch = timingSafeStringEquals(email, adminEmail);
-        const passMatch = timingSafeStringEquals(input.password, adminPassword);
-        if (!emailMatch || !passMatch) {
-          return null;
-        }
-        let row = db
-          .prepare("SELECT * FROM users WHERE role = 'admin' LIMIT 1")
-          .get() as Record<string, unknown> | undefined;
-        if (!row) {
-          const createdAt = new Date().toISOString();
-          const res = db.prepare(`
-            INSERT INTO users (name, email, password_hash, role, phone, address, wishlisted, created_at)
-            VALUES ('Store Administrator', ?, ?, 'admin', '', '', 0, ?)
-          `).run(adminEmail, hashPassword(adminPassword), createdAt);
-          row = db
-            .prepare('SELECT * FROM users WHERE id = ?')
-            .get(Number(res.lastInsertRowid)) as Record<string, unknown>;
-        }
-        const user = mapUserRow(row);
-        const token = issueSession(user.id);
-        return { user, token };
-      }
 
       const row = db
         .prepare("SELECT * FROM users WHERE email = ? AND role = 'admin'")
@@ -1140,6 +1171,81 @@ export function createDatabase(dbPath: string = path.resolve(process.cwd(), 'dat
       return hydrateTickets(rows)[0] ?? null;
     },
 
+    listCustomerReturns(userId) {
+      const rows = db
+        .prepare(`
+          SELECT r.*, u.name as customer_name, u.email as customer_email
+          FROM returns r
+          INNER JOIN users u ON u.id = r.user_id
+          WHERE r.user_id = ?
+          ORDER BY r.id DESC
+        `)
+        .all(userId) as Record<string, unknown>[];
+      return rows.map(mapReturnRow);
+    },
+
+    createReturnRequest(userId, input) {
+      if (!Number.isInteger(input.orderId) || input.orderId <= 0) {
+        throw new DomainError(400, 'Please select a valid order to return.');
+      }
+      if (!isValidReturnReason(input.reason)) {
+        throw new DomainError(400, 'Please choose a valid return reason.');
+      }
+      const details = (input.details ?? '').trim().slice(0, 600);
+
+      const orderRow = db
+        .prepare('SELECT * FROM orders WHERE id = ? AND user_id = ?')
+        .get(input.orderId, userId) as Record<string, unknown> | undefined;
+      if (!orderRow) {
+        throw new DomainError(404, 'Order not found in your account.');
+      }
+      if (String(orderRow.status) === 'Cancelled') {
+        throw new DomainError(400, 'Cancelled orders cannot be returned.');
+      }
+
+      const existing = db
+        .prepare('SELECT id FROM returns WHERE order_id = ?')
+        .get(input.orderId);
+      if (existing) {
+        throw new DomainError(409, 'A return request already exists for this order.');
+      }
+
+      const last = db.prepare('SELECT COALESCE(MAX(id), 0) as maxId FROM returns').get() as {
+        maxId: number;
+      };
+      const returnCode = `RET-${101 + Number(last.maxId)}`;
+      const now = new Date().toISOString();
+
+      const res = db.prepare(`
+        INSERT INTO returns (
+          return_code, order_id, order_code, user_id, product_name, quantity, refund_amount_inr,
+          reason, details, status, admin_note, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'Requested', '', ?, ?)
+      `).run(
+        returnCode,
+        Number(orderRow.id),
+        String(orderRow.order_code),
+        userId,
+        String(orderRow.product_name),
+        Number(orderRow.quantity),
+        Number(orderRow.total_inr),
+        input.reason,
+        details,
+        now,
+        now,
+      );
+
+      const created = db
+        .prepare(`
+          SELECT r.*, u.name as customer_name, u.email as customer_email
+          FROM returns r
+          INNER JOIN users u ON u.id = r.user_id
+          WHERE r.id = ?
+        `)
+        .get(Number(res.lastInsertRowid)) as Record<string, unknown>;
+      return mapReturnRow(created);
+    },
+
     getAdminOverview(): AdminOverview {
       const allOrders = this.listAllOrders();
       const activeOrders = allOrders.filter((o) => o.status !== 'Cancelled');
@@ -1153,6 +1259,19 @@ export function createDatabase(dbPath: string = path.resolve(process.cwd(), 'dat
       const openTicketRow = db
         .prepare("SELECT COUNT(*) as count FROM tickets WHERE status != 'Resolved'")
         .get() as { count: number };
+      const returnStats = db
+        .prepare(`
+          SELECT
+            COUNT(*) as total_returns,
+            COALESCE(SUM(CASE WHEN status IN ('Requested', 'Approved', 'Picked Up') THEN 1 ELSE 0 END), 0) as pending_returns,
+            COALESCE(SUM(CASE WHEN status = 'Refunded' THEN refund_amount_inr ELSE 0 END), 0) as refunded_amount_inr
+          FROM returns
+        `)
+        .get() as {
+        total_returns: number;
+        pending_returns: number;
+        refunded_amount_inr: number;
+      };
       const reviews = this.listReviews();
       const reviewSummary = calculateReviewSummary(reviews);
 
@@ -1162,6 +1281,9 @@ export function createDatabase(dbPath: string = path.resolve(process.cwd(), 'dat
         totalCustomers: Number(customerRow.count),
         avgOrderValueInr,
         openTickets: Number(openTicketRow.count),
+        totalReturns: Number(returnStats.total_returns),
+        pendingReturns: Number(returnStats.pending_returns),
+        refundedAmountInr: Number(returnStats.refunded_amount_inr),
         avgRating: reviewSummary.average,
         reviewCount: reviewSummary.total,
         dailyRevenue: buildDailyRevenueSeries(allOrders, new Date(), 7),
@@ -1204,6 +1326,58 @@ export function createDatabase(dbPath: string = path.resolve(process.cwd(), 'dat
         `)
         .get(orderId) as Record<string, unknown>;
       return mapOrderRow(row);
+    },
+
+    listAllReturns() {
+      const rows = db
+        .prepare(`
+          SELECT r.*, u.name as customer_name, u.email as customer_email
+          FROM returns r
+          INNER JOIN users u ON u.id = r.user_id
+          ORDER BY CASE WHEN r.status = 'Requested' THEN 0 WHEN r.status = 'Approved' THEN 1 WHEN r.status = 'Picked Up' THEN 2 ELSE 3 END, r.id DESC
+        `)
+        .all() as Record<string, unknown>[];
+      return rows.map(mapReturnRow);
+    },
+
+    updateReturnStatus(returnId, input) {
+      if (!isValidReturnStatus(input.status)) {
+        throw new DomainError(400, 'Invalid return status.');
+      }
+      const existing = db
+        .prepare('SELECT * FROM returns WHERE id = ?')
+        .get(returnId) as Record<string, unknown> | undefined;
+      if (!existing) return null;
+
+      const adminNote =
+        input.adminNote !== undefined
+          ? input.adminNote.trim().slice(0, 600)
+          : String(existing.admin_note ?? '');
+      const now = new Date().toISOString();
+
+      db.prepare(`
+        UPDATE returns
+        SET status = ?, admin_note = ?, updated_at = ?
+        WHERE id = ?
+      `).run(input.status, adminNote, now, returnId);
+
+      if (input.status === 'Refunded') {
+        db.prepare(`
+          UPDATE orders
+          SET payment_status = 'Refunded', updated_at = ?
+          WHERE id = ?
+        `).run(now, Number(existing.order_id));
+      }
+
+      const updated = db
+        .prepare(`
+          SELECT r.*, u.name as customer_name, u.email as customer_email
+          FROM returns r
+          INNER JOIN users u ON u.id = r.user_id
+          WHERE r.id = ?
+        `)
+        .get(returnId) as Record<string, unknown>;
+      return mapReturnRow(updated);
     },
 
     listAllCustomers(): AdminCustomerRow[] {

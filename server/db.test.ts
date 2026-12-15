@@ -98,6 +98,32 @@ test('customer auth, orders, addresses, wishlist, reviews, and multi-turn suppor
     });
     assert.equal(replied?.messages.length, 2);
     assert.equal(replied?.status, 'In Progress');
+
+    // Customer submits a return request for their order; duplicate return blocked
+    const ret = store.createReturnRequest(reg.user.id, {
+      orderId: order.id,
+      reason: 'Packaging damaged in transit',
+      details: 'Outer carton corner crushed on delivery.',
+    });
+    assert.equal(ret.orderId, order.id);
+    assert.equal(ret.status, 'Requested');
+    assert.equal(ret.refundAmountInr, order.totalInr);
+    assert.throws(
+      () =>
+        store.createReturnRequest(reg.user.id, {
+          orderId: order.id,
+          reason: 'Damaged or leaked bottle',
+        }),
+      DomainError,
+    );
+
+    // Admin approves & refunds the return
+    const refunded = store.updateReturnStatus(ret.id, {
+      status: 'Refunded',
+      adminNote: 'Pickup verified and refund processed.',
+    });
+    assert.equal(refunded?.status, 'Refunded');
+    assert.equal(store.getAdminOverview().refundedAmountInr, order.totalInr);
     assert.equal(replied?.internalNote, 'Confirmed with packing team');
 
     // Customer adds follow-up message on thread
@@ -122,19 +148,22 @@ test('customer auth, orders, addresses, wishlist, reviews, and multi-turn suppor
   }
 });
 
-test('configured BGS_ADMIN_PASSWORD env overrides claimed admin hash', () => {
+test('claimed admin account authenticates with salted scrypt hash and rejects wrong passwords', () => {
   const store = createDatabase(':memory:');
   try {
-    const env = {
-      BGS_ADMIN_EMAIL: 'owner@bgsperfume.in',
-      BGS_ADMIN_PASSWORD: 'EnvSecretPassword99!',
-    };
-    assert.equal(store.getAdminAuthStatus(env).envConfigured, true);
-    assert.equal(store.loginAdmin({ email: 'owner@bgsperfume.in', password: 'wrong' }, env), null);
-    const ok = store.loginAdmin(
-      { email: 'owner@bgsperfume.in', password: 'EnvSecretPassword99!' },
-      env,
-    );
+    assert.equal(store.getAdminAuthStatus().hasAdmin, false);
+    store.claimFirstRunAdmin({
+      name: 'BGS Owner',
+      email: 'owner@bgsperfume.in',
+      password: 'OwnerPassword99!',
+    });
+    assert.equal(store.getAdminAuthStatus().hasAdmin, true);
+    assert.equal(store.getAdminAuthStatus().defaultAdminEmail, 'owner@bgsperfume.in');
+    assert.equal(store.loginAdmin({ email: 'owner@bgsperfume.in', password: 'wrong' }), null);
+    const ok = store.loginAdmin({
+      email: 'owner@bgsperfume.in',
+      password: 'OwnerPassword99!',
+    });
     assert.equal(ok?.user.role, 'admin');
   } finally {
     store.close();

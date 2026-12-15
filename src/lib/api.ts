@@ -7,6 +7,9 @@ import type {
   OrderStatus,
   Product,
   ProductReview,
+  ReturnReason,
+  ReturnRecord,
+  ReturnStatus,
   SavedAddress,
   SupportTicket,
   TicketCategory,
@@ -198,6 +201,21 @@ export const api = {
     });
   },
 
+  getCustomerReturns(token: string) {
+    return request<{ returns: ReturnRecord[] }>('/api/customer/returns', { token });
+  },
+
+  createCustomerReturn(
+    token: string,
+    body: { orderId: number; reason: ReturnReason; details?: string },
+  ) {
+    return request<{ returnRequest: ReturnRecord }>('/api/customer/returns', {
+      method: 'POST',
+      body,
+      token,
+    });
+  },
+
   getAdminOverview(token: string) {
     return request<{ overview: AdminOverview }>('/api/admin/overview', { token });
   },
@@ -234,6 +252,22 @@ export const api = {
     },
   ) {
     return request<{ ticket: SupportTicket }>(`/api/admin/tickets/${ticketId}`, {
+      method: 'PATCH',
+      body,
+      token,
+    });
+  },
+
+  getAdminReturns(token: string) {
+    return request<{ returns: ReturnRecord[] }>('/api/admin/returns', { token });
+  },
+
+  updateAdminReturn(
+    token: string,
+    returnId: number,
+    body: { status: ReturnStatus; adminNote?: string },
+  ) {
+    return request<{ returnRequest: ReturnRecord }>(`/api/admin/returns/${returnId}`, {
       method: 'PATCH',
       body,
       token,

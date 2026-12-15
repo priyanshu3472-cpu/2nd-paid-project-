@@ -6,6 +6,8 @@ import { fileURLToPath } from 'node:url';
 import type {
   AuthUser,
   OrderStatus,
+  ReturnReason,
+  ReturnStatus,
   TicketCategory,
   TicketPriority,
   TicketStatus,
@@ -361,6 +363,28 @@ async function startServer(): Promise<void> {
     }
   });
 
+  app.get('/api/customer/returns', requireCustomer, (req: AuthedRequest, res) => {
+    try {
+      res.json({ returns: store.listCustomerReturns(req.authUser!.id) });
+    } catch (err) {
+      handleRouteError(res, err);
+    }
+  });
+
+  app.post('/api/customer/returns', requireCustomer, (req: AuthedRequest, res) => {
+    try {
+      const { orderId, reason = '', details = '' } = req.body ?? {};
+      const returnRequest = store.createReturnRequest(req.authUser!.id, {
+        orderId: Number(orderId),
+        reason: String(reason) as ReturnReason,
+        details: String(details),
+      });
+      res.status(201).json({ returnRequest });
+    } catch (err) {
+      handleRouteError(res, err);
+    }
+  });
+
   // Admin management routes (server-enforced admin role)
   app.get('/api/admin/overview', requireAdmin, (_req, res) => {
     try {
@@ -433,6 +457,36 @@ async function startServer(): Promise<void> {
         return;
       }
       res.json({ ticket: updated });
+    } catch (err) {
+      handleRouteError(res, err);
+    }
+  });
+
+  app.get('/api/admin/returns', requireAdmin, (_req, res) => {
+    try {
+      res.json({ returns: store.listAllReturns() });
+    } catch (err) {
+      handleRouteError(res, err);
+    }
+  });
+
+  app.patch('/api/admin/returns/:id', requireAdmin, (req, res) => {
+    try {
+      const returnId = Number(req.params.id);
+      if (!Number.isInteger(returnId) || returnId <= 0) {
+        res.status(400).json({ error: 'Invalid return ID.' });
+        return;
+      }
+      const { status = '', adminNote } = req.body ?? {};
+      const updated = store.updateReturnStatus(returnId, {
+        status: String(status) as ReturnStatus,
+        adminNote: adminNote !== undefined ? String(adminNote) : undefined,
+      });
+      if (!updated) {
+        res.status(404).json({ error: 'Return request not found.' });
+        return;
+      }
+      res.json({ returnRequest: updated });
     } catch (err) {
       handleRouteError(res, err);
     }

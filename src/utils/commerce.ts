@@ -3,6 +3,8 @@ import type {
   OrderRecord,
   OrderStatus,
   ProductReview,
+  ReturnReason,
+  ReturnStatus,
   StatusBreakdownItem,
   TicketCategory,
   TicketPriority,
@@ -33,6 +35,22 @@ export const TICKET_CATEGORIES: readonly TicketCategory[] = [
   'Product Question',
   'Gifting',
   'Returns',
+] as const;
+
+export const RETURN_STATUSES: readonly ReturnStatus[] = [
+  'Requested',
+  'Approved',
+  'Picked Up',
+  'Refunded',
+  'Rejected',
+] as const;
+
+export const RETURN_REASONS: readonly ReturnReason[] = [
+  'Damaged or leaked bottle',
+  'Packaging damaged in transit',
+  'Wrong item delivered',
+  'Scent not as expected',
+  'Changed mind (Unopened)',
 ] as const;
 
 export const MAX_ORDER_QUANTITY = 10;
@@ -84,6 +102,14 @@ export function isValidTicketPriority(value: string): value is TicketPriority {
 
 export function isValidTicketCategory(value: string): value is TicketCategory {
   return (TICKET_CATEGORIES as readonly string[]).includes(value);
+}
+
+export function isValidReturnStatus(value: string): value is ReturnStatus {
+  return (RETURN_STATUSES as readonly string[]).includes(value);
+}
+
+export function isValidReturnReason(value: string): value is ReturnReason {
+  return (RETURN_REASONS as readonly string[]).includes(value);
 }
 
 export function isValidEmail(email: string): boolean {

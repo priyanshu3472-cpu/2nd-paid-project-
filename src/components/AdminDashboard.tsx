@@ -6,6 +6,7 @@ import {
   LayoutDashboard,
   MessageSquare,
   Package,
+  RotateCcw,
   Search,
   Send,
   ShoppingBag,
@@ -22,6 +23,8 @@ import type {
   OrderStatus,
   Product,
   ProductReview,
+  ReturnRecord,
+  ReturnStatus,
   SupportTicket,
   TicketCategory,
   TicketPriority,
@@ -33,6 +36,7 @@ import {
   formatShortDate,
   formatTimeShort,
   ORDER_STATUSES,
+  RETURN_STATUSES,
   serializeOrdersCsv,
   TICKET_CATEGORIES,
   TICKET_PRIORITIES,
@@ -68,6 +72,7 @@ export function AdminDashboard({
   const [tab, setTab] = useState<AdminTab>('overview');
   const [overview, setOverview] = useState<AdminOverview | null>(null);
   const [orders, setOrders] = useState<OrderRecord[]>([]);
+  const [returns, setReturns] = useState<ReturnRecord[]>([]);
   const [customers, setCustomers] = useState<AdminCustomerRow[]>([]);
   const [tickets, setTickets] = useState<SupportTicket[]>([]);
   const [loading, setLoading] = useState(true);
@@ -78,6 +83,10 @@ export function AdminDashboard({
   // Filters
   const [orderStatusFilter, setOrderStatusFilter] = useState<'All' | OrderStatus>('All');
   const [orderQuery, setOrderQuery] = useState('');
+  const [returnStatusFilter, setReturnStatusFilter] = useState<'All' | ReturnStatus>('All');
+  const [returnQuery, setReturnQuery] = useState('');
+  const [returnNoteDrafts, setReturnNoteDrafts] = useState<Record<number, string>>({});
+  const [updatingReturnId, setUpdatingReturnId] = useState<number | null>(null);
   const [customerQuery, setCustomerQuery] = useState('');
 
   // 3-Pane Support Desk state (Reference 2)
@@ -96,9 +105,9 @@ export function AdminDashboard({
   // Product settings state
   const [prodName, setProdName] = useState(product?.name ?? '');
   const [prodTagline, setProdTagline] = useState(product?.tagline ?? '');
-  const [prodPrice, setProdPrice] = useState(String(product?.priceInr ?? 2450));
-  const [prodVolume, setProdVolume] = useState(String(product?.volumeMl ?? 100));
-  const [prodStock, setProdStock] = useState(String(product?.stock ?? 48));
+  const [prodPrice, setProdPrice] = useState(String(product?.priceInr ?? 499));
+  const [prodVolume, setProdVolume] = useState(String(product?.volumeMl ?? 6));
+  const [prodStock, setProdStock] = useState(String(product?.stock ?? 64));
   const [prodNotes, setProdNotes] = useState(product?.scentNotes ?? '');
   const [prodDesc, setProdDesc] = useState(product?.description ?? '');
   const [savingProduct, setSavingProduct] = useState(false);
@@ -106,14 +115,19 @@ export function AdminDashboard({
   const loadAdminData = useCallback(async () => {
     setLoading(true);
     try {
-      const [overviewRes, ordersRes, customersRes, ticketsRes] = await Promise.all([
+      const [overviewRes, ordersRes, returnsRes, customersRes, ticketsRes] = await Promise.all([
         api.getAdminOverview(token),
         api.getAdminOrders(token),
+        api.getAdminReturns(token),
         api.getAdminCustomers(token),
         api.getAdminTickets(token),
       ]);
       setOverview(overviewRes.overview);
       setOrders(ordersRes.orders);
+      setReturns(returnsRes.returns);
+      setReturnNoteDrafts(
+        Object.fromEntries(returnsRes.returns.map((r) => [r.id, r.adminNote])),
+      );
       setCustomers(customersRes.customers);
       setTickets(ticketsRes.tickets);
       if (ticketsRes.tickets.length > 0) {
@@ -154,6 +168,38 @@ export function AdminDashboard({
     setDetailCategory(activeTicket.category);
     setDetailNote(activeTicket.internalNote);
   }, [activeTicket]);
+
+  async function handleUpdateReturn(
+    returnId: number,
+    status: ReturnStatus,
+    adminNote?: string,
+  ) {
+    setUpdatingReturnId(returnId);
+    try {
+      const res = await api.updateAdminReturn(token, returnId, {
+        status,
+        adminNote: adminNote !== undefined ? adminNote : returnNoteDrafts[returnId] ?? '',
+      });
+      setReturns((prev) =>
+        prev.map((r) => (r.id === returnId ? res.returnRequest : r)),
+      );
+      setReturnNoteDrafts((prev) => ({
+        ...prev,
+        [returnId]: res.returnRequest.adminNote,
+      }));
+      const [overviewRes, ordersRes] = await Promise.all([
+        api.getAdminOverview(token),
+        api.getAdminOrders(token),
+      ]);
+      setOverview(overviewRes.overview);
+      setOrders(ordersRes.orders);
+      onNotify(`Return #${res.returnRequest.returnCode} updated to ${status}.`);
+    } catch (err) {
+      onNotify(err instanceof ApiError ? err.message : 'Could not update return.', true);
+    } finally {
+      setUpdatingReturnId(null);
+    }
+  }
 
   async function handleOrderStatusChange(orderId: number, status: OrderStatus) {
     setUpdatingOrderId(orderId);
@@ -349,10 +395,16 @@ export function AdminDashboard({
             </p>
             {(
               [
-                { id: 'overview', label: 'Dashboard', icon: LayoutDashboard },
-                { id: 'orders', label: 'Orders', icon: ShoppingBag },
-                { id: 'customers', label: 'Customers', icon: Users },
-                { id: 'product', label: 'Product Settings', icon: Package },
+                { id: 'overview', label: 'Dashboard', icon: LayoutDashboard, badge: null },
+                { id: 'orders', label: 'Orders', icon: ShoppingBag, badge: null },
+                {
+                  id: 'returns',
+                  label: 'Returns',
+                  icon: RotateCcw,
+                  badge: overview && overview.pendingReturns > 0 ? overview.pendingReturns : null,
+                },
+                { id: 'customers', label: 'Customers', icon: Users, badge: null },
+                { id: 'product', label: 'Product Settings', icon: Package, badge: null },
               ] as const
             ).map((item) => {
               const Icon = item.icon;
@@ -362,14 +414,26 @@ export function AdminDashboard({
                   key={item.id}
                   type="button"
                   onClick={() => setTab(item.id)}
-                  className={`flex min-h-[42px] cursor-pointer items-center gap-2.5 whitespace-nowrap rounded-xl px-3 py-2 text-left text-sm transition-colors ${
+                  className={`flex min-h-[42px] cursor-pointer items-center justify-between gap-2.5 whitespace-nowrap rounded-xl px-3 py-2 text-left text-sm transition-colors ${
                     active
                       ? 'bg-ink font-semibold text-paper'
                       : 'text-muted hover:bg-cream hover:text-ink'
                   }`}
                 >
-                  <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
-                  {item.label}
+                  <span className="flex items-center gap-2.5">
+                    <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
+                    {item.label}
+                  </span>
+                  {item.badge !== null && (
+                    <span
+                      data-testid={item.id === 'returns' ? 'admin-pending-returns' : undefined}
+                      className={`font-mono text-xs font-semibold tabular-nums ${
+                        active ? 'text-sand' : 'text-gold'
+                      }`}
+                    >
+                      {item.badge}
+                    </span>
+                  )}
                 </button>
               );
             })}
@@ -485,8 +549,10 @@ export function AdminDashboard({
                       >
                         {overview.totalOrders}
                       </p>
-                      <p className="mt-1 text-xs text-muted">
-                        {overview.openTickets} open support tickets
+                      <p className="mt-1 text-xs text-muted tabular-nums">
+                        {overview.pendingReturns} active{' '}
+                        {overview.pendingReturns === 1 ? 'return' : 'returns'} ·{' '}
+                        {overview.openTickets} open tickets
                       </p>
                     </div>
 
@@ -887,6 +953,279 @@ export function AdminDashboard({
                       </table>
                     </div>
                   )}
+                </div>
+              )}
+
+              {/* RETURNS & REFUNDS MANAGEMENT TAB */}
+              {tab === 'returns' && (
+                <div className="space-y-6">
+                  <div className="rounded-2xl border border-line bg-paper p-6 sm:p-8">
+                    <div className="flex flex-col justify-between gap-4 border-b border-line pb-5 sm:flex-row sm:items-end">
+                      <div>
+                        <h1 className="font-serif text-3xl font-semibold text-ink">
+                          Returns & refunds
+                        </h1>
+                        <p className="mt-1 text-sm text-muted">
+                          Review customer return requests, schedule pickups, and process refunds.
+                        </p>
+                      </div>
+                      <div className="relative w-full sm:w-64">
+                        <Search
+                          className="pointer-events-none absolute left-3 top-3 h-4 w-4 text-muted"
+                          aria-hidden="true"
+                        />
+                        <input
+                          type="search"
+                          aria-label="Search returns"
+                          placeholder="Search #RET, #BGS, customer..."
+                          value={returnQuery}
+                          onChange={(e) => setReturnQuery(e.target.value)}
+                          className="min-h-[40px] w-full rounded-lg border border-line bg-white py-2 pl-9 pr-3 text-sm text-ink"
+                        />
+                      </div>
+                    </div>
+
+                    {/* Return summary metrics */}
+                    <div className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-3">
+                      <div className="rounded-xl border border-line bg-cream/40 px-4 py-3.5">
+                        <p className="text-xs text-muted">Total return requests</p>
+                        <p className="mt-1 font-serif text-2xl font-semibold text-ink tabular-nums">
+                          {returns.length}
+                        </p>
+                      </div>
+                      <div className="rounded-xl border border-line bg-cream/40 px-4 py-3.5">
+                        <p className="text-xs text-muted">Active / awaiting action</p>
+                        <p className="mt-1 font-serif text-2xl font-semibold text-gold tabular-nums">
+                          {
+                            returns.filter(
+                              (r) =>
+                                r.status === 'Requested' ||
+                                r.status === 'Approved' ||
+                                r.status === 'Picked Up',
+                            ).length
+                          }
+                        </p>
+                      </div>
+                      <div className="rounded-xl border border-line bg-cream/40 px-4 py-3.5">
+                        <p className="text-xs text-muted">Total refunded</p>
+                        <p className="mt-1 font-serif text-2xl font-semibold text-sage tabular-nums">
+                          {formatInr(
+                            returns
+                              .filter((r) => r.status === 'Refunded')
+                              .reduce((sum, r) => sum + r.refundAmountInr, 0),
+                          )}
+                        </p>
+                      </div>
+                    </div>
+
+                    {/* Status filter buttons */}
+                    <div className="mt-5 flex flex-wrap gap-2">
+                      {(['All', ...RETURN_STATUSES] as const).map((st) => {
+                        const active = returnStatusFilter === st;
+                        const count =
+                          st === 'All'
+                            ? returns.length
+                            : returns.filter((r) => r.status === st).length;
+                        return (
+                          <button
+                            key={st}
+                            type="button"
+                            onClick={() => setReturnStatusFilter(st)}
+                            className={`min-h-[36px] cursor-pointer rounded-lg border px-3 py-1 text-xs font-semibold transition-colors ${
+                              active
+                                ? 'border-ink bg-ink text-paper'
+                                : 'border-line bg-cream/50 text-ink hover:bg-cream'
+                            }`}
+                          >
+                            {st} ({count})
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {/* Return list */}
+                    {(() => {
+                      const q = returnQuery.trim().toLowerCase();
+                      const filteredReturns = returns.filter((r) => {
+                        if (returnStatusFilter !== 'All' && r.status !== returnStatusFilter) {
+                          return false;
+                        }
+                        if (!q) return true;
+                        return (
+                          r.returnCode.toLowerCase().includes(q) ||
+                          r.orderCode.toLowerCase().includes(q) ||
+                          (r.customerName ?? '').toLowerCase().includes(q) ||
+                          (r.customerEmail ?? '').toLowerCase().includes(q) ||
+                          r.reason.toLowerCase().includes(q)
+                        );
+                      });
+
+                      if (filteredReturns.length === 0) {
+                        return (
+                          <p className="mt-8 text-center text-sm text-muted">
+                            No return requests match your filter.
+                          </p>
+                        );
+                      }
+
+                      return (
+                        <div className="mt-6 space-y-4">
+                          {filteredReturns.map((ret) => {
+                            const draftNote = returnNoteDrafts[ret.id] ?? ret.adminNote;
+                            const busy = updatingReturnId === ret.id;
+                            return (
+                              <article
+                                key={ret.id}
+                                className="rounded-xl border border-line bg-cream/25 p-5"
+                              >
+                                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line pb-3.5">
+                                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                                    <span className="font-mono text-xs font-semibold text-gold">
+                                      #{ret.returnCode}
+                                    </span>
+                                    <span className="text-xs text-muted">
+                                      Order{' '}
+                                      <strong className="font-mono text-ink">
+                                        #{ret.orderCode}
+                                      </strong>
+                                    </span>
+                                    <span className="text-xs text-muted">
+                                      · {formatShortDate(ret.createdAt)}
+                                    </span>
+                                  </div>
+                                  <div className="flex items-center gap-3">
+                                    <span className="font-serif text-xl font-semibold text-ink tabular-nums">
+                                      {formatInr(ret.refundAmountInr)}
+                                    </span>
+                                    <select
+                                      aria-label={`Return status for ${ret.returnCode}`}
+                                      disabled={busy}
+                                      value={ret.status}
+                                      onChange={(e) =>
+                                        handleUpdateReturn(
+                                          ret.id,
+                                          e.target.value as ReturnStatus,
+                                          draftNote,
+                                        )
+                                      }
+                                      className="min-h-[38px] cursor-pointer rounded-lg border border-line bg-white px-2.5 py-1.5 text-xs font-semibold text-ink"
+                                    >
+                                      {RETURN_STATUSES.map((st) => (
+                                        <option key={st} value={st}>
+                                          {st}
+                                        </option>
+                                      ))}
+                                    </select>
+                                  </div>
+                                </div>
+
+                                <div className="mt-4 grid grid-cols-1 gap-5 lg:grid-cols-12">
+                                  <div className="flex items-start gap-3.5 lg:col-span-6">
+                                    <img
+                                      src="/assets/aistudio/1797364594975_2f13f571.png"
+                                      alt={ret.productName}
+                                      referrerPolicy="no-referrer"
+                                      className="h-16 w-14 shrink-0 rounded-lg border border-line bg-[#1C120B] object-cover object-[50%_58%]"
+                                    />
+                                    <div>
+                                      <p className="text-sm font-semibold text-ink">
+                                        {ret.customerName ?? 'Customer'}{' '}
+                                        <span className="font-normal text-xs text-muted">
+                                          ({ret.customerEmail})
+                                        </span>
+                                      </p>
+                                      <p className="mt-0.5 text-xs text-muted">
+                                        {ret.productName} · Qty {ret.quantity}
+                                      </p>
+                                      <p className="mt-1.5 text-xs font-semibold text-gold">
+                                        Reason: {ret.reason}
+                                      </p>
+                                      {ret.details && (
+                                        <p className="mt-1 text-xs leading-relaxed text-ink">
+                                          “{ret.details}”
+                                        </p>
+                                      )}
+                                    </div>
+                                  </div>
+
+                                  <div className="space-y-2.5 lg:col-span-6">
+                                    <label
+                                      htmlFor={`ret-note-${ret.id}`}
+                                      className="block text-xs font-semibold text-ink"
+                                    >
+                                      Concierge note to customer (pickup / refund details)
+                                    </label>
+                                    <div className="flex flex-col gap-2 sm:flex-row">
+                                      <input
+                                        id={`ret-note-${ret.id}`}
+                                        type="text"
+                                        value={draftNote}
+                                        onChange={(e) =>
+                                          setReturnNoteDrafts((prev) => ({
+                                            ...prev,
+                                            [ret.id]: e.target.value,
+                                          }))
+                                        }
+                                        placeholder="e.g. Pickup scheduled via BlueDart for tomorrow 11 AM..."
+                                        className="min-h-[38px] flex-1 rounded-lg border border-line bg-white px-3 py-1.5 text-xs text-ink"
+                                      />
+                                      <button
+                                        type="button"
+                                        disabled={busy}
+                                        onClick={() =>
+                                          handleUpdateReturn(ret.id, ret.status, draftNote)
+                                        }
+                                        className="min-h-[38px] cursor-pointer whitespace-nowrap rounded-lg border border-line bg-paper px-3.5 py-1.5 text-xs font-semibold text-ink hover:bg-cream disabled:opacity-50"
+                                      >
+                                        Save Note
+                                      </button>
+                                    </div>
+
+                                    <div className="flex flex-wrap gap-2 pt-1">
+                                      {ret.status === 'Requested' && (
+                                        <button
+                                          type="button"
+                                          disabled={busy}
+                                          onClick={() =>
+                                            handleUpdateReturn(
+                                              ret.id,
+                                              'Approved',
+                                              draftNote ||
+                                                'Return approved — our courier partner will contact you for pickup.',
+                                            )
+                                          }
+                                          className="min-h-[34px] cursor-pointer rounded-lg bg-ink px-3 py-1 text-xs font-semibold text-paper hover:bg-gold disabled:opacity-50"
+                                        >
+                                          Approve Pickup
+                                        </button>
+                                      )}
+                                      {ret.status !== 'Refunded' && ret.status !== 'Rejected' && (
+                                        <button
+                                          type="button"
+                                          disabled={busy}
+                                          onClick={() =>
+                                            handleUpdateReturn(
+                                              ret.id,
+                                              'Refunded',
+                                              draftNote ||
+                                                'Return received and refund completed.',
+                                            )
+                                          }
+                                          className="min-h-[34px] cursor-pointer rounded-lg bg-sage px-3 py-1 text-xs font-semibold text-paper hover:opacity-90 disabled:opacity-50"
+                                        >
+                                          Mark Refunded
+                                        </button>
+                                      )}
+                                    </div>
+                                  </div>
+                                </div>
+                              </article>
+                            );
+                          })}
+                        </div>
+                      );
+                    })()}
+                  </div>
                 </div>
               )}
 

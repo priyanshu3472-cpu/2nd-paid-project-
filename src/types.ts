@@ -12,6 +12,15 @@ export type TicketCategory =
   | 'Gifting'
   | 'Returns';
 
+export type ReturnStatus = 'Requested' | 'Approved' | 'Picked Up' | 'Refunded' | 'Rejected';
+
+export type ReturnReason =
+  | 'Damaged or leaked bottle'
+  | 'Packaging damaged in transit'
+  | 'Wrong item delivered'
+  | 'Scent not as expected'
+  | 'Changed mind (Unopened)';
+
 export type PageView =
   | 'store'
   | 'customer-login'
@@ -20,11 +29,12 @@ export type PageView =
   | 'customer-dashboard'
   | 'admin-dashboard';
 
-export type CustomerTab = 'orders' | 'profile' | 'addresses' | 'wishlist' | 'support';
+export type CustomerTab = 'orders' | 'returns' | 'profile' | 'addresses' | 'wishlist' | 'support';
 
 export type AdminTab =
   | 'overview'
   | 'orders'
+  | 'returns'
   | 'customers'
   | 'support'
   | 'reviews'
@@ -122,6 +132,25 @@ export interface SupportTicket {
   updatedAt: string;
 }
 
+export interface ReturnRecord {
+  id: number;
+  returnCode: string;
+  orderId: number;
+  orderCode: string;
+  userId: number;
+  customerName?: string;
+  customerEmail?: string;
+  productName: string;
+  quantity: number;
+  refundAmountInr: number;
+  reason: ReturnReason;
+  details: string;
+  status: ReturnStatus;
+  adminNote: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface DailyRevenuePoint {
   label: string;
   dateKey: string;
@@ -141,6 +170,9 @@ export interface AdminOverview {
   totalCustomers: number;
   avgOrderValueInr: number;
   openTickets: number;
+  totalReturns: number;
+  pendingReturns: number;
+  refundedAmountInr: number;
   avgRating: number;
   reviewCount: number;
   dailyRevenue: DailyRevenuePoint[];

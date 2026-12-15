@@ -7,6 +7,7 @@ import {
   MessageSquare,
   Minus,
   Plus,
+  RotateCcw,
   Search,
   Send,
   Trash2,
@@ -19,6 +20,9 @@ import type {
   OrderRecord,
   OrderStatus,
   Product,
+  ReturnReason,
+  ReturnRecord,
+  ReturnStatus,
   SavedAddress,
   SupportTicket,
   TicketCategory,
@@ -31,6 +35,7 @@ import {
   formatShortDate,
   formatTimeShort,
   MAX_ORDER_QUANTITY,
+  RETURN_REASONS,
   TICKET_CATEGORIES,
   TICKET_PRIORITIES,
 } from '../utils/commerce';
@@ -65,12 +70,35 @@ function statusTextColor(status: OrderStatus): string {
 }
 
 const TRACKING_STEPS = ['Order Placed', 'Processing', 'Shipped', 'Delivered'] as const;
+const RETURN_STEPS = ['Requested', 'Approved', 'Picked Up', 'Refunded'] as const;
 
 function getStepIndex(status: OrderStatus): number {
   if (status === 'Delivered') return 3;
   if (status === 'Shipped') return 2;
   if (status === 'Processing') return 1;
   return 0;
+}
+
+function getReturnStepIndex(status: ReturnStatus): number {
+  if (status === 'Refunded') return 3;
+  if (status === 'Picked Up') return 2;
+  if (status === 'Approved') return 1;
+  return 0;
+}
+
+function returnStatusColor(status: ReturnStatus): string {
+  switch (status) {
+    case 'Refunded':
+      return 'text-sage';
+    case 'Rejected':
+      return 'text-crimson';
+    case 'Approved':
+    case 'Picked Up':
+      return 'text-ink';
+    case 'Requested':
+    default:
+      return 'text-gold';
+  }
 }
 
 export function CustomerDashboard({
@@ -87,6 +115,7 @@ export function CustomerDashboard({
 }: CustomerDashboardProps) {
   const [tab, setTab] = useState<CustomerTab>(initialTab);
   const [orders, setOrders] = useState<OrderRecord[]>([]);
+  const [returns, setReturns] = useState<ReturnRecord[]>([]);
   const [addresses, setAddresses] = useState<SavedAddress[]>([]);
   const [tickets, setTickets] = useState<SupportTicket[]>([]);
   const [loading, setLoading] = useState(true);
@@ -129,6 +158,13 @@ export function CustomerDashboard({
   const [followUpText, setFollowUpText] = useState('');
   const [sendingFollowUp, setSendingFollowUp] = useState(false);
 
+  // Returns request state
+  const [showReturnForm, setShowReturnForm] = useState(false);
+  const [returnOrderId, setReturnOrderId] = useState<number | ''>('');
+  const [returnReason, setReturnReason] = useState<ReturnReason>(RETURN_REASONS[0]);
+  const [returnDetails, setReturnDetails] = useState('');
+  const [submittingReturn, setSubmittingReturn] = useState(false);
+
   useEffect(() => {
     setTab(initialTab);
   }, [initialTab]);
@@ -136,12 +172,14 @@ export function CustomerDashboard({
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
-      const [ordersRes, addrRes, ticketsRes] = await Promise.all([
+      const [ordersRes, returnsRes, addrRes, ticketsRes] = await Promise.all([
         api.getCustomerOrders(token),
+        api.getCustomerReturns(token),
         api.getCustomerAddresses(token),
         api.getCustomerTickets(token),
       ]);
       setOrders(ordersRes.orders);
+      setReturns(returnsRes.returns);
       setAddresses(addrRes.addresses);
       setTickets(ticketsRes.tickets);
       if (ticketsRes.tickets.length > 0) {
@@ -326,11 +364,50 @@ export function CustomerDashboard({
       return b.id - a.id;
     });
 
+  async function handleSubmitReturn(e: React.FormEvent) {
+    e.preventDefault();
+    if (!returnOrderId) {
+      onNotify('Please select an order to return.', true);
+      return;
+    }
+    setSubmittingReturn(true);
+    try {
+      const res = await api.createCustomerReturn(token, {
+        orderId: Number(returnOrderId),
+        reason: returnReason,
+        details: returnDetails,
+      });
+      setReturns((prev) => [res.returnRequest, ...prev]);
+      setShowReturnForm(false);
+      setReturnOrderId('');
+      setReturnDetails('');
+      onNotify(`Return request #${res.returnRequest.returnCode} submitted.`);
+    } catch (err) {
+      onNotify(err instanceof ApiError ? err.message : 'Could not submit return request.', true);
+    } finally {
+      setSubmittingReturn(false);
+    }
+  }
+
+  function handleStartReturnForOrder(orderId: number) {
+    setReturnOrderId(orderId);
+    setShowReturnForm(true);
+    setTab('returns');
+  }
+
+  const returnByOrderId = new Map<number, ReturnRecord>(
+    returns.map((r) => [r.orderId, r]),
+  );
+  const eligibleReturnOrders = orders.filter(
+    (o) => o.status !== 'Cancelled' && !returnByOrderId.has(o.id),
+  );
+
   const activeTicket = tickets.find((t) => t.id === selectedTicketId) ?? tickets[0] ?? null;
 
   const tabTitles: Record<CustomerTab, string> = {
     profile: 'Account Details',
     orders: 'Order History',
+    returns: 'Returns',
     addresses: 'Addresses',
     wishlist: 'Wishlist',
     support: 'Customer Support',
@@ -370,6 +447,7 @@ export function CustomerDashboard({
               [
                 { id: 'profile', label: 'Account Details', icon: User, count: null },
                 { id: 'orders', label: 'Order History', icon: Clock, count: orders.length },
+                { id: 'returns', label: 'Returns', icon: RotateCcw, count: returns.length },
                 { id: 'addresses', label: 'Addresses', icon: MapPin, count: addresses.length },
                 {
                   id: 'wishlist',
@@ -761,7 +839,33 @@ export function CustomerDashboard({
                             </div>
                           </div>
 
-                          <div className="flex shrink-0 items-center gap-3">
+                          <div className="flex flex-wrap shrink-0 items-center gap-2.5">
+                            {(() => {
+                              const existingRet = returnByOrderId.get(order.id);
+                              if (existingRet) {
+                                return (
+                                  <button
+                                    type="button"
+                                    onClick={() => setTab('returns')}
+                                    className="min-h-[38px] cursor-pointer rounded-lg border border-gold/40 bg-cream/60 px-3.5 py-1.5 text-xs font-semibold text-gold hover:bg-cream"
+                                  >
+                                    Return #{existingRet.returnCode} · {existingRet.status}
+                                  </button>
+                                );
+                              }
+                              if (order.status !== 'Cancelled') {
+                                return (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleStartReturnForOrder(order.id)}
+                                    className="min-h-[38px] cursor-pointer rounded-lg border border-line px-3.5 py-1.5 text-xs font-semibold text-ink hover:border-gold hover:text-gold"
+                                  >
+                                    Request Return
+                                  </button>
+                                );
+                              }
+                              return null;
+                            })()}
                             <button
                               type="button"
                               onClick={() => handleNeedHelpForOrder(order.orderCode)}
@@ -770,6 +874,251 @@ export function CustomerDashboard({
                               Need Help?
                             </button>
                           </div>
+                        </div>
+                      </article>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* RETURNS TAB */}
+          {tab === 'returns' && (
+            <div>
+              <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
+                <div>
+                  <h1 className="font-serif text-3xl font-semibold text-ink sm:text-4xl">
+                    Returns & refunds
+                  </h1>
+                  <p className="mt-1 text-xs text-muted tabular-nums">
+                    <span data-testid="customer-returns-count">{returns.length}</span>{' '}
+                    {returns.length === 1 ? 'return request' : 'return requests'} · Hassle-free
+                    7-day pickup for damaged or unopened bottles
+                  </p>
+                </div>
+
+                {eligibleReturnOrders.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!returnOrderId && eligibleReturnOrders.length > 0) {
+                        setReturnOrderId(eligibleReturnOrders[0].id);
+                      }
+                      setShowReturnForm((prev) => !prev);
+                    }}
+                    className="min-h-[40px] cursor-pointer self-start whitespace-nowrap rounded-lg bg-ink px-4 py-2 text-xs font-semibold text-paper hover:bg-gold sm:self-auto sm:text-sm"
+                  >
+                    {showReturnForm ? 'Close Return Form' : 'Request a Return'}
+                  </button>
+                )}
+              </div>
+
+              {showReturnForm && (
+                <form
+                  onSubmit={handleSubmitReturn}
+                  className="mt-6 rounded-2xl border border-line bg-paper p-6 sm:p-7"
+                  aria-label="Submit a return request"
+                >
+                  <h2 className="font-serif text-2xl font-semibold text-ink">
+                    Start a return request
+                  </h2>
+                  <p className="mt-1 text-xs text-muted">
+                    Choose the order and tell us what happened. Our concierge team reviews pickup
+                    requests within 24 hours.
+                  </p>
+
+                  <div className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-2">
+                    <div>
+                      <label htmlFor="ret-order" className="block text-xs font-semibold text-ink">
+                        Select order
+                      </label>
+                      <select
+                        id="ret-order"
+                        required
+                        value={returnOrderId}
+                        onChange={(e) => setReturnOrderId(Number(e.target.value))}
+                        className="mt-1.5 min-h-[44px] w-full rounded-lg border border-line bg-white px-3.5 py-2 text-sm text-ink"
+                      >
+                        <option value="" disabled>
+                          Choose an eligible order...
+                        </option>
+                        {eligibleReturnOrders.map((o) => (
+                          <option key={o.id} value={o.id}>
+                            #{o.orderCode} · {o.productName} ({o.quantity}× · {formatInr(o.totalInr)})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div>
+                      <label htmlFor="ret-reason" className="block text-xs font-semibold text-ink">
+                        Reason for return
+                      </label>
+                      <select
+                        id="ret-reason"
+                        value={returnReason}
+                        onChange={(e) => setReturnReason(e.target.value as ReturnReason)}
+                        className="mt-1.5 min-h-[44px] w-full rounded-lg border border-line bg-white px-3.5 py-2 text-sm text-ink"
+                      >
+                        {RETURN_REASONS.map((reason) => (
+                          <option key={reason} value={reason}>
+                            {reason}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="sm:col-span-2">
+                      <label htmlFor="ret-details" className="block text-xs font-semibold text-ink">
+                        Additional details (optional)
+                      </label>
+                      <textarea
+                        id="ret-details"
+                        rows={3}
+                        value={returnDetails}
+                        onChange={(e) => setReturnDetails(e.target.value)}
+                        placeholder="Describe any damage, preferred pickup time window, or refund/replacement preference..."
+                        className="mt-1.5 w-full rounded-lg border border-line bg-white px-3.5 py-2.5 text-sm text-ink"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="mt-5 flex justify-end gap-3">
+                    <button
+                      type="button"
+                      onClick={() => setShowReturnForm(false)}
+                      className="min-h-[42px] cursor-pointer rounded-lg border border-line px-4 py-2 text-sm font-medium text-ink hover:bg-cream"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={submittingReturn}
+                      className="min-h-[42px] cursor-pointer rounded-lg bg-gold px-5 py-2 text-sm font-semibold text-paper hover:bg-gold-hover disabled:opacity-60"
+                    >
+                      {submittingReturn ? 'Submitting...' : 'Submit Return Request'}
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              {loading ? (
+                <div className="mt-6 space-y-4">
+                  <div className="h-36 animate-pulse rounded-2xl border border-line bg-paper" />
+                </div>
+              ) : returns.length === 0 ? (
+                <div className="mt-6 rounded-2xl border border-line bg-paper p-10 text-center">
+                  <RotateCcw className="mx-auto h-7 w-7 text-gold" aria-hidden="true" />
+                  <p className="mt-3 font-serif text-2xl font-semibold text-ink">
+                    No return requests yet
+                  </p>
+                  <p className="mt-1 text-sm text-muted">
+                    Need to return an order? You can request a pickup directly from Order History or
+                    using the button above.
+                  </p>
+                </div>
+              ) : (
+                <div className="mt-6 space-y-4">
+                  {returns.map((ret) => {
+                    const activeStep = getReturnStepIndex(ret.status);
+                    return (
+                      <article
+                        key={ret.id}
+                        className="rounded-2xl border border-line bg-paper p-5 sm:p-6"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line pb-4">
+                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
+                            <span className="font-mono text-xs font-semibold text-ink">
+                              Return #{ret.returnCode}
+                            </span>
+                            <span className="text-xs text-muted">
+                              for Order <span className="font-mono text-ink">#{ret.orderCode}</span>
+                            </span>
+                            <span aria-hidden="true" className="text-line">
+                              ·
+                            </span>
+                            <span className="text-xs text-muted">
+                              {formatShortDate(ret.createdAt)}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-4">
+                            <span className={`text-xs font-semibold ${returnStatusColor(ret.status)}`}>
+                              {ret.status}
+                            </span>
+                            <span className="font-serif text-lg font-semibold text-ink tabular-nums">
+                              {formatInr(ret.refundAmountInr)}
+                            </span>
+                          </div>
+                        </div>
+
+                        {/* 4-step return progress */}
+                        {ret.status === 'Rejected' ? (
+                          <div className="mt-4 rounded-xl border border-crimson/25 bg-crimson/5 px-4 py-3 text-xs text-crimson">
+                            This return request could not be approved. Please see our concierge note
+                            below or message Customer Support.
+                          </div>
+                        ) : (
+                          <div className="mt-4 rounded-xl border border-line bg-cream/40 px-4 py-3.5">
+                            <ol className="grid grid-cols-4 gap-2">
+                              {RETURN_STEPS.map((step, idx) => {
+                                const done = idx <= activeStep;
+                                return (
+                                  <li key={step} className="flex flex-col gap-1.5">
+                                    <div
+                                      className={`h-1.5 rounded-full ${
+                                        done ? 'bg-gold' : 'bg-line'
+                                      }`}
+                                    />
+                                    <span
+                                      className={`text-[11px] font-medium ${
+                                        done ? 'text-ink' : 'text-muted'
+                                      }`}
+                                    >
+                                      {step}
+                                    </span>
+                                  </li>
+                                );
+                              })}
+                            </ol>
+                          </div>
+                        )}
+
+                        <div className="mt-4 flex flex-col justify-between gap-4 sm:flex-row sm:items-start">
+                          <div className="flex items-start gap-4">
+                            <img
+                              src={HERO_BOTTLE_IMG}
+                              alt={ret.productName}
+                              referrerPolicy="no-referrer"
+                              className="h-16 w-14 shrink-0 rounded-xl border border-line bg-[#1C120B] object-cover object-[50%_58%]"
+                            />
+                            <div>
+                              <h3 className="text-sm font-semibold text-ink">
+                                {ret.productName} · {ret.quantity}{' '}
+                                {ret.quantity === 1 ? 'bottle' : 'bottles'}
+                              </h3>
+                              <p className="mt-0.5 text-xs font-medium text-gold">
+                                Reason: {ret.reason}
+                              </p>
+                              {ret.details && (
+                                <p className="mt-1 text-xs text-muted">{ret.details}</p>
+                              )}
+                              {ret.adminNote && (
+                                <div className="mt-2.5 rounded-lg border border-line bg-cream/60 px-3 py-2 text-xs text-ink">
+                                  <span className="font-semibold text-gold">BGS Concierge: </span>
+                                  {ret.adminNote}
+                                </div>
+                              )}
+                            </div>
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={() => handleNeedHelpForOrder(ret.orderCode)}
+                            className="min-h-[38px] shrink-0 cursor-pointer self-start rounded-lg border border-line px-3.5 py-1.5 text-xs font-semibold text-ink hover:bg-cream"
+                          >
+                            Message Support
+                          </button>
                         </div>
                       </article>
                     );

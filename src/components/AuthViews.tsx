@@ -265,7 +265,7 @@ export function AuthViews({ mode, onAuthSuccess, onNavigate }: AuthViewsProps) {
           {mode === 'admin-login' && (
             <p className="text-xs leading-relaxed text-muted">
               {isFirstRunAdminSetup
-                ? 'This one-time setup locks automatically once claimed. You can also set BGS_ADMIN_PASSWORD in server environment secrets.'
+                ? 'This one-time setup locks automatically once claimed and stores your password with salted hashing.'
                 : 'Admin permissions are enforced server-side. Never share store administrator credentials.'}
             </p>
           )}
