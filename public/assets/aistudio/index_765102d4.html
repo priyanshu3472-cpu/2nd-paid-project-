@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="description" content="Discover the BGS signature fragrance.">
+<title>BGS Perfume</title><link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+<header class="topbar"><a class="brand" href="#" data-page="store">BGS <span>PERFUME</span><small>THE ART OF PRESENCE</small></a>
+<nav><button class="navlink active" data-page="store">Store</button><button class="navlink" data-page="customer-login">Customer login</button><button class="navlink" data-page="admin-login">Admin login</button></nav></header>
+<main>
+<section id="store" class="page"><div class="hero"><div class="hero-copy"><p class="eyebrow">A SIGNATURE, BOTTLED</p><h1>Leave a lasting impression.</h1><p class="lead">Discover the BGS signature fragrance. A considered scent for the moments that matter.</p><button class="primary" data-page="customer-register">Create customer account</button></div><div class="visual"><div class="bottle"><div class="bottle-label">BGS<br><small>PARFUM</small></div></div></div></div>
+<div class="product-area"><div><p class="eyebrow">THE COLLECTION</p><h2 id="productName">BGS Eau de Parfum</h2><p id="productDescription" class="muted">A refined everyday fragrance. Product details can be customized by the store owner.</p><p class="price" id="productPrice">Price to be confirmed</p><button class="primary" data-page="customer-login">Sign in to order</button></div><div class="product-note"><span>01</span><p>ONE FRAGRANCE<br>YOUR SIGNATURE</p></div></div></section>
+
+<section id="customer-login" class="page hidden"><div class="auth-card"><p class="eyebrow">CUSTOMER ACCOUNT</p><h1>Welcome back.</h1><p class="muted">Sign in to manage your orders and get support.</p><form id="customerLoginForm" class="form"><label>Email address<input name="email" type="email" autocomplete="email" required></label><label>Password<input name="password" type="password" autocomplete="current-password" required></label><button class="primary">Sign in</button></form><p class="switch">New to BGS? <button class="text-button" data-page="customer-register">Create an account</button></p></div></section>
+
+<section id="customer-register" class="page hidden"><div class="auth-card"><p class="eyebrow">JOIN BGS</p><h1>Create your account.</h1><form id="registerForm" class="form"><label>Full name<input name="name" autocomplete="name" required minlength="2"></label><label>Email address<input name="email" type="email" autocomplete="email" required></label><label>Password<input name="password" type="password" autocomplete="new-password" required minlength="8"><small>At least 8 characters.</small></label><button class="primary">Create account</button></form><p class="switch">Already registered? <button class="text-button" data-page="customer-login">Sign in</button></p></div></section>
+
+<section id="admin-login" class="page hidden"><div class="auth-card admin-card"><p class="eyebrow">PRIVATE ACCESS</p><h1>Admin sign in.</h1><p class="muted">Authorized store administrators only.</p><form id="adminLoginForm" class="form"><label>Admin email<input name="email" type="email" autocomplete="username" required></label><label>Password<input name="password" type="password" autocomplete="current-password" required></label><button class="primary">Access dashboard</button></form><p class="security-note">Admin access is checked by the server. Do not share admin credentials.</p></div></section>
+
+<section id="customer-dashboard" class="page hidden dashboard"><div class="dash-heading"><div><p class="eyebrow">YOUR BGS ACCOUNT</p><h1>Customer dashboard</h1></div><button class="outline" id="customerLogout">Sign out</button></div><div class="dash-layout"><aside class="sidebar"><button class="tab active" data-customer-tab="orders">My orders</button><button class="tab" data-customer-tab="profile">My profile</button><button class="tab" data-customer-tab="support">Customer support</button></aside><div class="content-panel" id="customerContent"></div></div></section>
+
+<section id="admin-dashboard" class="page hidden dashboard"><div class="dash-heading"><div><p class="eyebrow">BGS MANAGEMENT</p><h1>Admin dashboard</h1></div><button class="outline" id="adminLogout">Sign out</button></div><div class="dash-layout"><aside class="sidebar"><button class="tab active" data-admin-tab="overview">Overview</button><button class="tab" data-admin-tab="orders">Orders</button><button class="tab" data-admin-tab="customers">Customers</button><button class="tab" data-admin-tab="support">Support inbox</button><button class="tab" data-admin-tab="product">Product settings</button></aside><div class="content-panel" id="adminContent"></div></div></section>
+<div id="toast" role="status" class="toast hidden"></div>
+</main><footer>BGS PERFUME · THE ART OF PRESENCE</footer><script src="/app.js"></script></body></html>

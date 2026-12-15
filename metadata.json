@@ -1,0 +1,6 @@
+{
+  "name": "BGS Perfume",
+  "description": "BGS Perfume storefront, customer order portal, and admin management suite.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
