@@ -12,7 +12,37 @@ interface ToastState {
   isError: boolean;
 }
 
+// Set to false to restore the full BGS Perfume storefront and dashboards immediately.
+const SITE_TEMPORARILY_SUSPENDED = true;
+
+const SHUTDOWN_IMAGE =
+  '/assets/aistudio/IMG_17c5327f-b32d-45ef-9464-3e7a1656fd58_33fd07ef.jpg';
+
 export default function App() {
+  if (SITE_TEMPORARILY_SUSPENDED) {
+    return (
+      <main className="flex min-h-screen flex-col items-center justify-center bg-cream px-4 py-10 text-center text-ink">
+        <div className="w-full max-w-md overflow-hidden rounded-2xl border border-line bg-paper p-5 shadow-sm sm:p-7">
+          <div className="overflow-hidden rounded-xl border border-line bg-ink">
+            <img
+              src={SHUTDOWN_IMAGE}
+              alt="Notice"
+              referrerPolicy="no-referrer"
+              className="mx-auto max-h-[420px] w-full object-cover object-center"
+            />
+          </div>
+          <h1 className="mt-6 font-serif text-3xl font-semibold tracking-tight text-ink sm:text-4xl">
+            ole le le mera bachha 😑
+          </h1>
+        </div>
+      </main>
+    );
+  }
+
+  return <StoreApp />;
+}
+
+function StoreApp() {
   const [view, setView] = useState<PageView>('store');
   const [user, setUser] = useState<AuthUser | null>(null);
   const [token, setToken] = useState<string | null>(null);
